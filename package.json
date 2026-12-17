@@ -1,0 +1,137 @@
+{
+  "name": "folio-office",
+  "displayName": "Folio — Sheets, Write & Slides",
+  "description": "Edit local CSV, Excel, Word and PowerPoint files with a virtual grid, document editor and slide canvas.",
+  "publisher": "folio-community",
+  "version": "0.1.0",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "csv",
+    "excel",
+    "xlsx",
+    "word",
+    "docx",
+    "pptx",
+    "powerpoint",
+    "spreadsheet"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "vscode:prepublish": "npm run check && npm run build",
+    "package": "vsce package --no-dependencies --allow-missing-repository --no-rewrite-relative-links --out folio.vsix",
+    "test": "npm run build && node --test --test-isolation=none tests/*.test.cjs",
+    "benchmark": "node scripts/benchmark.cjs",
+    "test:ui": "node tests/browser.mjs",
+    "test:desktop": "node tests/desktop.mjs"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.4",
+    "lucide": "1.94.0"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.96.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "folio.open",
+        "title": "Open File",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.newCsv",
+        "title": "New CSV",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.newWorkbook",
+        "title": "New Workbook",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.newDocument",
+        "title": "New Document",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.newSlides",
+        "title": "New Presentation",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.learn",
+        "title": "Open Practice Workbook",
+        "category": "Folio"
+      },
+      {
+        "command": "folio.theme",
+        "title": "Choose Theme",
+        "category": "Folio"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "folio.office",
+        "displayName": "Folio",
+        "selector": [
+          {
+            "filenamePattern": "*.xlsx"
+          },
+          {
+            "filenamePattern": "*.docx"
+          },
+          {
+            "filenamePattern": "*.pptx"
+          },
+          {
+            "filenamePattern": "*.csv"
+          },
+          {
+            "filenamePattern": "*.tsv"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "configuration": {
+      "title": "Folio",
+      "properties": {
+        "folio.theme": {
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark",
+            "oled"
+          ],
+          "default": "system",
+          "description": "Color theme for all Folio editors."
+        }
+      }
+    }
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
+  }
+}

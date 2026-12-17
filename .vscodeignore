@@ -1,0 +1,13 @@
+**/*
+!dist/*.js
+!media/icon.png
+!templates/*
+!web/style.css
+!README.md
+!CHANGELOG.md
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!package.json
+!docs/*.png
+
+!CONTRIBUTING.md
