@@ -151,6 +151,36 @@ try {
     await button("Close panel").click()
     assert.equal((await save()).row[3], "12")
   })
+  await run("practice.xlsx", "Summary.xlsx", "light", async ({ page, button, cell, save }) => {
+    const expression = "=COUNTIF('[1]Studio orders'!$B$2:$B$25,$A5)"
+    await button("Exercises").click()
+    await cell(4, 0).click()
+    await page.locator(".inline").fill("North")
+    await page.keyboard.press("Tab")
+    await page.locator(".grid-scroll").evaluate((grid, formula) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData("text/plain", formula)
+      grid.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true, bubbles: true }))
+    }, expression)
+    const count = async (n) =>
+      page.waitForFunction(
+        (n) => document.querySelector('.cell[data-r="4"][data-c="1"]')?.textContent === String(n),
+        n
+      )
+    await count(6)
+    await cell(4, 1).click()
+    assert.equal(await page.locator(".formula").inputValue(), expression)
+    assert.equal(await page.locator(".formula-result").innerText(), "= 6")
+    await page.locator(".formula").fill("=COUNTIF('Studio orders'!$B$2:$B$25,$A5)")
+    await page.keyboard.press("Enter")
+    await button("Studio orders").click()
+    await cell(1, 1).click()
+    await page.locator(".inline").fill("South")
+    await page.keyboard.press("Enter")
+    await button("Exercises").click()
+    await count(5)
+    await save()
+  })
   await run("csv", "Inventory.csv", "light", async ({ page, cell, save }) => {
     const field = page.getByLabel("Go to cell")
     await field.fill("B8000000")

@@ -106,7 +106,8 @@ test("Excel updates cells, preserves other parts and calculates a bounded formul
   const r = open(t, file)
   assert.equal(r.range(0, [1], 5, 1)[0][0].display, "280")
   assert.equal(r.range(0, [25], 5, 1)[0][0].display, "1060")
-  assert.equal(r.range(1, [8], 0, 1)[0][0].display, "=A9")
+  assert.equal(r.range(1, [8], 0, 1)[0][0].display, "#CYCLE!")
+  assert.equal(r.range(1, [8], 0, 1)[0][0].raw, "=A9")
   assert.equal(r.row(0, 3)[0], " A & B ")
   assert.equal(r.row(1, 7)[27], "0012")
   assert.deepEqual(unzipSync(fs.readFileSync(file))["xl/styles.xml"], before["xl/styles.xml"])
@@ -192,4 +193,131 @@ test("column analysis streams beyond the interactive sorting limit", async (t) =
     min: 2,
     max: 4,
   })
+})
+
+function twoSheets(t, modify = () => {}) {
+  const parts = unzipSync(fs.readFileSync(example(t, "xlsx", "practice")))
+  const set = (part, change) => {
+    parts[part] = Buffer.from(change(Buffer.from(parts[part]).toString()))
+  }
+  set("xl/workbook.xml", (s) => s.replace('name="Exercises"', 'name="Team skills"'))
+  modify(parts, set)
+  return fixture(t, "xlsx", zipSync(parts))
+}
+
+test("literal Unicode replacement characters survive shared strings, inline strings and save", (t) => {
+  const file = twoSheets(t, (parts, set) => {
+    parts["xl/sharedStrings.xml"] = Buffer.from(
+      '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Text \uFFFD remains</t></si></sst>'
+    )
+    set("xl/worksheets/sheet1.xml", (s) =>
+      s
+        .replace(/<c r="A1"[^>]*>.*?<\/c>/, '<c r="A1" t="s"><v>0</v></c>')
+        .replace("Juniper", "Juniper \uFFFD")
+    )
+  })
+  const s = open(t, file)
+  assert.equal(s.row(0, 0)[0], "Text \uFFFD remains")
+  assert.equal(s.row(0, 1)[0], "Juniper \uFFFD")
+  s.edit([["0:2:0", "Edited \uFFFD"]])
+  s.save()
+  const r = open(t, file)
+  assert.equal(r.row(0, 0)[0], "Text \uFFFD remains")
+  assert.equal(r.row(0, 1)[0], "Juniper \uFFFD")
+  assert.equal(r.row(0, 2)[0], "Edited \uFFFD")
+  const broken = twoSheets(t, (parts) => {
+    parts["xl/sharedStrings.xml"] = Buffer.from("<sst><si></sst>")
+  })
+  assert.throws(() => open(t, broken), /Invalid Office XML/)
+  const invalid = twoSheets(t, (parts) => {
+    parts["xl/sharedStrings.xml"] = Buffer.from([255, 254, 0])
+  })
+  assert.throws(() => open(t, invalid), /encoded data|encoding/i)
+})
+
+test("cross-sheet COUNTIF recalculates for source and criterion edits, undo, recovery and saved caches", (t) => {
+  const file = twoSheets(t),
+    s = open(t, file)
+  const formula = "=COUNTIF('Team skills'!$E$2:$E$28,$A5)"
+  s.edit([
+    ["0:4:0", "Excel"],
+    ["0:4:1", formula],
+    ["0:4:2", formula.replace("Team", "[1]Team")],
+    ["1:1:4", "Excel"],
+    ["1:2:4", "Word"],
+    ["1:3:4", "EXCEL"],
+    ["1:4:4", "excel"],
+    ["1:27:4", "Excel"],
+    ["1:28:4", "Excel"],
+  ])
+  const counts = () => s.range(0, [4], 1, 2)[0].map((v) => v.display)
+  assert.deepEqual(counts(), ["4", "4"])
+  const undo = s.edit([["0:4:0", "Word"]])
+  assert.deepEqual(counts(), ["1", "1"])
+  s.edit(undo)
+  assert.deepEqual(counts(), ["4", "4"])
+  s.edit([["0:4:0", "Word"]])
+  s.save()
+  const reloaded = open(t, file)
+  assert.equal(reloaded.row(0, 4)[2], formula)
+  reloaded.edit([["1:27:4", "Word"]])
+  assert.equal(reloaded.range(0, [4], 1, 1)[0][0].display, "2")
+  const recovered = open(t, file, reloaded.backup())
+  assert.equal(recovered.range(0, [4], 1, 1)[0][0].display, "2")
+  reloaded.save()
+  const xml = Buffer.from(unzipSync(fs.readFileSync(file))["xl/worksheets/sheet1.xml"]).toString()
+  assert.match(xml, /<c r="B5"[^>]*><f>COUNTIF[^<]*<\/f><v>2<\/v><\/c>/)
+})
+
+test("matching supports quoted names, wildcards, comparisons, nested expressions and errors", (t) => {
+  const file = twoSheets(t, (_, set) =>
+    set("xl/workbook.xml", (s) => s.replace("Team skills", "Sam's skills"))
+  )
+  const s = open(t, file)
+  s.edit([
+    ["1:1:4", "Excel"],
+    ["1:2:4", "excel"],
+    ["1:3:4", "ex*"],
+    ["1:4:4", "Other"],
+    ["1:5:4", "11"],
+    ["1:6:4", "12"],
+  ])
+  const values = [
+    ["=COUNTIF('Sam''s skills'!E:E,\"ex*\")", "3"],
+    ["=COUNTIF('Sam''s skills'!E2:E7,\"ex~*\")", "1"],
+    ["=COUNTIF('Sam''s skills'!E2:E7,\">=\"&11)", "2"],
+    ['=COUNTIFS(D2:D3,">5",D2:D3,"<10")', "1"],
+    ['=SUMIF(D2:D3,">10",E2:E3)', "60"],
+    ["=IF(D2>0,ROUND(100/3,2),1/0)", "33.33"],
+    ['=IFERROR(1/0,"missing")', "missing"],
+    ["=SUM(D2;D3)*50%", "9.5"],
+    [
+      "=SUM(D2:D1000000)",
+      String(Array.from({ length: 24 }, (_, i) => +s.row(0, i + 1)[3]).reduce((a, b) => a + b)),
+    ],
+    ["=1/0", "#DIV/0!"],
+    ['=COUNTIF(Unknown!E2:E7,"x")', "#REF!"],
+  ]
+  for (const [formula, expected] of values) {
+    s.edit([["0:4:7", formula]])
+    assert.equal(s.range(0, [4], 7, 1)[0][0].display, expected, formula)
+  }
+})
+
+test("external links keep their cached result and do not silently bind to a same-named sheet", (t) => {
+  const file = twoSheets(t, (_, set) => {
+    set("xl/workbook.xml", (s) =>
+      s.replace("</sheets>", "</sheets><externalReferences><externalReference/></externalReferences>")
+    )
+    set("xl/worksheets/sheet1.xml", (s) =>
+      s.replace("<f>D2*E2</f><v></v>", "<f>COUNTIF('[1]Team skills'!E2:E7,A5)</f><v>42</v>")
+    )
+  })
+  const s = open(t, file)
+  const cell = s.range(0, [1], 5, 1)[0][0]
+  assert.equal(cell.display, "42")
+  assert.match(cell.note, /Last saved value/)
+  s.edit([["0:1:3", "20"]])
+  s.save()
+  assert.equal(open(t, file).row(0, 1)[5], "=COUNTIF('[1]Team skills'!E2:E7,A5)")
 })

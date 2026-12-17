@@ -27,8 +27,17 @@ The **Learn** panel includes short tips for each editor. Use the theme button or
 
 - Click to edit. Use Enter or Tab to move, drag or Shift-click for a range, and Ctrl/Cmd+F to find a value. Paste a rectangular range from the clipboard.
 - Jump directly to a cell such as `B8000000`. Resize columns with their right borders. Pin the first row, sort, or filter the current column. Sorting and filtering affect the view only. The first row stays in place.
-- Switch between visible Excel worksheets using the tabs. Folio previews arithmetic, cell references, SUM, AVERAGE, COUNT, MIN, and MAX. Other existing formulas may appear as expressions. Excel recalculates on open.
+- Switch between visible Excel worksheets using the tabs. Folio recalculates supported formulas across sheets and writes the results alongside the formulas. The formula bar shows the expression and a preview of the result.
 - CSV and TSV values stay literal. Other spreadsheet software may interpret text beginning with `=` as a formula. Review untrusted data before opening it elsewhere. Use **Raw** to open the text editor.
+
+### Formulas in XLSX workbooks
+
+To count matches in a second worksheet, enter `=COUNTIF('Team skills'!$E$2:$E$28,$A5)` in a summary cell such as B5. The range stays fixed. The criterion comes from A5 of the current sheet. Single quotes protect spaces in a sheet name. A literal apostrophe in a sheet name becomes two apostrophes.
+
+- Use `=COUNTIF(D2:D25,">10")`, `=SUMIF(B2:B25,"North",F2:F25)`, or `=IFERROR(ROUND(F2/D2,2),0)`. Both commas and semicolons work as argument separators.
+- COUNTIF accepts case-insensitive text, comparisons, and the wildcards `*` and `?`. Use `~` to escape a wildcard.
+- For references within this workbook, use the sheet name alone. Folio recognizes an extra `[1]` prefix on a matching local sheet when the workbook declares no external links. It never follows external workbook links.
+- Hover over an error or a saved result for an explanation. Unsupported existing formulas retain their original XML and may show the last cached value. Complex formulas, very long chains, and very large ranges have calculation limits.
 
 ## Write
 

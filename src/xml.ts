@@ -33,7 +33,10 @@ export function xml(bytes: Uint8Array | undefined) {
   if (/<!DOCTYPE|<!ENTITY/i.test(src)) throw Error("DTD and entity declarations are unsupported.")
   const doc = new DOMParser({
     locator: false,
-    onError: (_level, message) => {
+    onError: (level, message) => {
+      // UTF-8 decoding above is fatal. A literal U+FFFD in validated input
+      // is workbook data, even when the parser suspects a decoding problem.
+      if (level === "warning" && message.startsWith("Unicode replacement character detected")) return
       throw Error("Invalid Office XML: " + message)
     },
   }).parseFromString(src, "application/xml")

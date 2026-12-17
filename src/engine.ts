@@ -1,4 +1,4 @@
-import { calculate, type Datum } from "./formula"
+import { display, type Datum } from "./formula"
 import * as fs from "node:fs"
 import { dirname, extname, join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -127,18 +127,14 @@ export class Session {
     )
       throw Error("Select up to 100,000 cells in 5,000 rows.")
     let length = 0
-    const budget = { left: 150000 }
+    const calc = this.source instanceof Workbook ? this.source.calculator(this.delta) : undefined
     return rows.map((r) => {
       if (!Number.isSafeInteger(r) || r < 0) throw Error("Invalid row.")
       const row = this.row(s, r).slice(c, c + w)
       for (const cell of row) length += cell?.length ?? 0
       if (length > 10_000_000) throw Error("Selection contains too much text. Choose a smaller range.")
-      if (this.source instanceof Csv) return row
-      return row.map((v): Datum =>
-        v?.startsWith("=")
-          ? { raw: v, display: calculate(v, (r, c) => this.row(s, r)[c] ?? "", budget) }
-          : v
-      )
+      if (!calc) return row
+      return row.map((v, j): Datum => (v ? calc.datum(s, r, c + j, v) : v))
     })
   }
   view(s: number, col: number, term: string, dir: number) {
@@ -149,10 +145,12 @@ export class Session {
       throw Error(
         "Sort and filter support up to 100,000 rows. Use Find or jump to a cell on larger files."
       )
+    const calc = this.source instanceof Workbook ? this.source.calculator(this.delta) : undefined
     const items: { i: number; value: string }[] = []
     let length = 0
     for (let i = 1; i < n; i++) {
-      const value = this.row(s, i)[col] ?? ""
+      const input = this.row(s, i)[col] ?? ""
+      const value = calc ? display(calc.datum(s, i, col, input)) : input
       if (term && !value.toLowerCase().includes(term.toLowerCase())) continue
       if ((length += value.length) > 16000000) throw Error("Column is too large to sort.")
       items.push({ i, value })
@@ -180,13 +178,10 @@ export class Session {
       min = Infinity,
       max = -Infinity,
       duplicates = 0
-    const budget = { left: 2000000 }
+    const calc = this.source instanceof Workbook ? this.source.calculator(this.delta) : undefined
     for (let r = 1; r < rows; r++) {
       const cell = this.row(sheet, r)[col] ?? ""
-      const value =
-        this.source instanceof Workbook && cell.startsWith("=")
-          ? calculate(cell, (i, j) => this.row(sheet, i)[j] ?? "", budget)
-          : cell
+      const value = calc ? display(calc.datum(sheet, r, col, cell)) : cell
       if (!value.trim()) missing++
       else {
         if (Number.isFinite(+value)) {

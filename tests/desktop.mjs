@@ -1,4 +1,5 @@
 import { _electron as electron } from "playwright"
+import { zipSync, unzipSync } from "fflate"
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -73,7 +74,7 @@ try {
   await quick.fill(file)
   await win.waitForTimeout(600)
   await win.keyboard.press("Enter")
-  const editor = win.frameLocator("iframe.webview").frameLocator("#active-frame")
+  const editor = win.frameLocator("iframe.webview").last().frameLocator("#active-frame")
   await editor.locator('.cell[data-r="1"][data-c="1"]').click()
   await editor.locator(".inline").fill("26")
   await editor.getByRole("button", { name: "Save", exact: true }).click()
@@ -85,7 +86,29 @@ try {
   assert.deepEqual(failures, [])
   await editor.getByRole("button", { name: "Redo", exact: true }).click()
   await editor.locator('.cell[data-r="1"][data-c="1"]', { hasText: "26" }).waitFor()
-  console.log("VS Code opened the custom editor and applied save and undo.")
+  const exercise = join(root, "data.xlsx")
+  const parts = unzipSync(readFileSync("templates/practice.xlsx"))
+  const sheet = "xl/worksheets/sheet1.xml"
+  parts[sheet] = Buffer.from(Buffer.from(parts[sheet]).toString().replace("Juniper", "Juniper \uFFFD"))
+  writeFileSync(exercise, zipSync(parts))
+  await win.keyboard.press("Control+p")
+  await quick.fill(exercise)
+  await win.waitForTimeout(600)
+  await win.keyboard.press("Enter")
+  await editor.locator('.cell[data-r="1"][data-c="0"]', { hasText: "Juniper \uFFFD" }).waitFor()
+  await editor.getByRole("button", { name: "Exercises", exact: true }).click()
+  await editor.locator('.cell[data-r="4"][data-c="0"]').click()
+  await editor.locator(".inline").fill("North")
+  await win.keyboard.press("Tab")
+  await editor.locator(".formula").fill("=COUNTIF('[1]Studio orders'!$B$2:$B$25,$A5)")
+  await win.keyboard.press("Enter")
+  await editor.locator('.cell[data-r="4"][data-c="1"]', { hasText: "6" }).waitFor()
+  await editor.getByRole("button", { name: "Save", exact: true }).click()
+  await editor.locator(".status", { hasText: "Saved" }).waitFor()
+  const xml = Buffer.from(unzipSync(readFileSync(exercise))["xl/worksheets/sheet2.xml"]).toString()
+  assert.ok(xml.includes("<f>COUNTIF('Studio orders'!$B$2:$B$25,$A5)</f><v>6</v>"))
+  assert.deepEqual(failures, [])
+  console.log("VS Code passed CSV editing, undo, redo, XLSX Unicode opening and cross-sheet COUNTIF.")
 } catch (error) {
   console.error((await win?.locator("body").innerText())?.slice(0, 600))
   console.error(win?.frames().map((f) => f.url().slice(0, 125)))

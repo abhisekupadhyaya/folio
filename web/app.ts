@@ -75,10 +75,7 @@ function learn() {
         "See the pattern",
         "Select a numeric column with a few values. Choose Chart to compare them side by side.",
       ],
-      [
-        "Calculate",
-        "In an Excel workbook, try =SUM(D2:D9) or =AVERAGE(D2:D9). CSV values stay literal.",
-      ],
+      ["Calculate", 'Try =SUM(D2:D9) or =COUNTIF(D2:D9,">10") in a workbook. CSV values stay literal.'],
     ],
     write: [
       [

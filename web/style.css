@@ -537,6 +537,23 @@ strong {
   font-size: 12px;
   padding: 9px 6px;
 }
+.formula-result {
+  max-width: 34%;
+  padding: 2px 8px;
+  color: var(--accent);
+  background: var(--wash);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.cell.problem,
+.formula-result.problem {
+  color: var(--orange);
+}
 .suggestions {
   left: 105px;
   top: 34px;

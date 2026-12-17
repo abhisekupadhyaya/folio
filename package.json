@@ -3,7 +3,7 @@
   "displayName": "Folio — Sheets, Write & Slides",
   "description": "Edit local CSV, Excel, Word and PowerPoint files with a virtual grid, document editor and slide canvas.",
   "publisher": "folio-community",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "engines": {
     "vscode": "^1.96.0"
@@ -31,7 +31,7 @@
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
     "vscode:prepublish": "npm run check && npm run build",
-    "package": "vsce package --no-dependencies --allow-missing-repository --no-rewrite-relative-links --out folio.vsix",
+    "package": "vsce package --no-dependencies --out folio.vsix",
     "test": "npm run build && node --test --test-isolation=none tests/*.test.cjs",
     "benchmark": "node scripts/benchmark.cjs",
     "test:ui": "node tests/browser.mjs",
@@ -133,5 +133,9 @@
   },
   "overrides": {
     "minimatch": "^11.0.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/abhisekupadhyaya/folio.git"
   }
 }

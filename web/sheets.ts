@@ -1,5 +1,5 @@
 import { address, key, letter, type Grid, type Patch } from "../src/model"
-import { raw, display, type Datum } from "../src/formula"
+import { raw, display, functions, parseFormula, type Datum } from "../src/formula"
 import {
   bar,
   stage,
@@ -61,7 +61,16 @@ export function sheets(model: Grid) {
   fx.setAttribute("aria-label", "Cell value")
   const hint = div("popup suggestions")
   hint.hidden = true
-  const formula = div("formula-row", cellId, el("i", "fx", "ƒx"), fx, hint)
+  const result = el("output", "formula-result")
+  const formula = div("formula-row", cellId, el("i", "fx", "ƒx"), fx, result, hint)
+  result.hidden = true
+  function preview(value: Datum) {
+    result.hidden = !value || typeof value !== "object" || !value.raw.startsWith("=")
+    if (result.hidden || typeof value !== "object" || !value) return
+    result.textContent = (value.note && !value.error ? "Saved  " : "= ") + value.display
+    result.classList.toggle("problem", !!value.error)
+    result.title = value.note ?? value.display
+  }
   const surface = div("surface"),
     extent = div("extent", surface),
     scroll = div("grid-scroll", extent)
@@ -145,6 +154,7 @@ export function sheets(model: Grid) {
       styleCell(n, +n.dataset.r!, +n.dataset.c!)
     cellId.value = ref({ r: actual(cur.r), c: cur.c })
     if (document.activeElement !== fx) fx.value = raw(at(cur))
+    preview(at(cur))
   }
   function position(r: number, c: number) {
     return {
@@ -208,13 +218,19 @@ export function sheets(model: Grid) {
         if (v && Number.isFinite(+v)) node.classList.add("number")
         if (v !== raw(datum)) node.classList.add("computed")
         if (v.length > 18) node.title = v.slice(0, 512)
+        if (datum && typeof datum === "object") {
+          node.title = datum.note ?? datum.raw
+          if (datum.error) node.classList.add("problem")
+        }
         styleCell(node, r, c)
         fragment.append(box(node, lefts[c] - scroll.scrollLeft, y, width(c)))
       }
     }
     surface.replaceChildren(fragment)
-    if (document.activeElement !== fx && contents.has(cur.r) && cur.c >= start && cur.c < end)
-      fx.value = raw(at(cur))
+    if (contents.has(cur.r) && cur.c >= start && cur.c < end) {
+      if (document.activeElement !== fx) fx.value = raw(at(cur))
+      preview(at(cur))
+    }
   }
   async function render() {
     const id = ++requestId
@@ -336,7 +352,16 @@ export function sheets(model: Grid) {
       for (const [j, v] of line.split("\t").entries()) {
         if (patch.length >= 50000) return toast("Paste up to 50,000 cells at a time.")
         maxC = Math.max(maxC, cur.c + j)
-        patch.push([key(sheet, actual(cur.r + i), cur.c + j), !csv && v.startsWith("=") ? "'" + v : v])
+        let value = v
+        if (!csv && v.startsWith("=")) {
+          // Only accept expressions in the same local grammar as typed formulas.
+          try {
+            parseFormula(v)
+          } catch {
+            value = "'" + v
+          }
+        }
+        patch.push([key(sheet, actual(cur.r + i), cur.c + j), value])
       }
     }
     if (maxC >= 16384 || (!csv && cur.r + lines.length > 1048576))
@@ -424,9 +449,7 @@ export function sheets(model: Grid) {
   fx.onblur = () => (hint.hidden = true)
   fx.oninput = () => {
     update(fx.value)
-    const options = ["SUM", "AVERAGE", "COUNT", "MIN", "MAX"].filter((t) =>
-      ("=" + t).startsWith(fx.value.toUpperCase())
-    )
+    const options = functions.filter((t) => ("=" + t).startsWith(fx.value.toUpperCase())).slice(0, 7)
     hint.hidden = csv || !fx.value.startsWith("=") || !options.length
     hint.replaceChildren(
       ...options.map((name) => {

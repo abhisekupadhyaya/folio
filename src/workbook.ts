@@ -1,5 +1,6 @@
-import { calculate } from "./formula"
-import { address, letter, type Changes, type Grid } from "./model"
+import { excelFormula, translateFormula } from "./formula"
+import { Calculator, format } from "./calculation"
+import { address, key, letter, type Changes, type Grid } from "./model"
 import {
   add,
   all,
@@ -25,11 +26,17 @@ export class Workbook {
   model: Grid = { kind: "grid", sheets: [] }
   private paths: string[] = []
   private data: Map<number, string[]>[] = []
+  private externalCount = 0
+  private types = new Map<string, string>()
+  private cache = new Map<string, string>()
+  private formulas = new Set<number>()
+  private names = new Map<string, number>()
   constructor(private parts: Parts) {
     const root = xml(parts[book]),
       links = relations(parts, book)
     if (one(root, "workbookProtection")?.attributes.length)
       throw Error("Protected workbooks are unsupported.")
+    this.externalCount = children(one(root, "externalReferences"), "externalReference").length
     const strings = parts["xl/sharedStrings.xml"]
       ? all(xml(parts["xl/sharedStrings.xml"]), "si").map(text)
       : []
@@ -43,6 +50,10 @@ export class Workbook {
       const doc = xml(parts[path])
       if (one(doc, "sheetProtection")) throw Error("This sheet is protected.")
       const rows = new Map<number, string[]>()
+      const s = this.paths.length
+      this.names.set(attr(sheet, "name").toUpperCase(), s)
+      const masters = new Map<string, { r: number; c: number; formula: string }>()
+      const followers: { r: number; c: number; group: string }[] = []
       let height = 0,
         width = 0
       for (const row of children(one(doc, "sheetData"), "row")) {
@@ -54,7 +65,18 @@ export class Workbook {
           if (!ref || ref.c >= 16384) throw Error("Invalid worksheet cell.")
           const v = one(cell, "v")?.textContent ?? "",
             t = attr(cell, "t"),
-            f = one(cell, "f")?.textContent
+            node = one(cell, "f"),
+            f = node?.textContent
+          const id = key(s, r, ref.c)
+          if (node) {
+            this.formulas.add(s)
+            if (v !== "") this.cache.set(id, t === "b" ? (v === "1" ? "TRUE" : "FALSE") : v)
+            if (attr(node, "t") === "shared") {
+              const group = attr(node, "si")
+              if (f) masters.set(group, { r, c: ref.c, formula: "=" + f })
+              else followers.push({ r, c: ref.c, group })
+            }
+          } else if (t && t !== "n") this.types.set(id, t)
           const value = f
             ? "=" + f
             : t === "s"
@@ -74,6 +96,10 @@ export class Workbook {
           width = Math.max(width, values.length)
         }
       }
+      for (const { r, c, group } of followers) {
+        const parent = masters.get(group)
+        if (parent) rows.get(r)![c] = translateFormula(parent.formula, r - parent.r, c - parent.c)
+      }
       this.paths.push(path)
       this.data.push(rows)
       this.model.sheets.push({ name: attr(sheet, "name"), rows: height, cols: width })
@@ -83,17 +109,41 @@ export class Workbook {
   row(s: number, r: number) {
     return this.data[s]?.get(r) ?? []
   }
+  // A copied formula may carry a redundant workbook index. Never redirect
+  // an actual external link to a local sheet which happens to share its name.
+  private resolve(name: string) {
+    const match = /^\[(0|1)\](.+)$/.exec(name)
+    if (match && Number(match[1]) === 1 && this.externalCount > 0) return name
+    if (match && this.names.has(match[2].toUpperCase())) return match[2]
+    return name
+  }
+  calculator(changes: Changes) {
+    const sheets = this.model.sheets.map((sheet) => ({ ...sheet }))
+    for (const id of changes.keys()) {
+      const [s, r] = id.split(":").map(Number)
+      sheets[s].rows = Math.max(sheets[s].rows, r + 1)
+    }
+    return new Calculator({
+      sheets,
+      sheetIndex: (name) => this.names.get(this.resolve(name).toUpperCase()) ?? -1,
+      read: (s, r, c) => (changes.get(key(s, r, c)) as string) ?? this.data[s].get(r)?.[c] ?? "",
+      type: (s, r, c) => (changes.has(key(s, r, c)) ? "" : (this.types.get(key(s, r, c)) ?? "")),
+      stored: (s, r, c) => (changes.has(key(s, r, c)) ? undefined : this.cache.get(key(s, r, c))),
+    })
+  }
   save(changes: Changes) {
+    if (!changes.size) return this.parts
+    const calc = this.calculator(changes)
     const parts = { ...this.parts }
     this.paths.forEach((path, s) => {
       const edits = [...changes].filter(([key]) => key.startsWith(s + ":"))
-      if (!edits.length) return
+      if (!edits.length && !this.formulas.has(s)) return
       const root = xml(parts[path]),
         data = one(root, "sheetData")!
       const rows = new Map(children(data, "row").map((row) => [Number(attr(row, "r")) - 1, row]))
       let { rows: height, cols: width } = this.model.sheets[s]
-      for (const [key, value] of edits) {
-        const [, r, c] = key.split(":").map(Number),
+      for (const [id, value] of edits) {
+        const [, r, c] = id.split(":").map(Number),
           ref = letter(c) + (r + 1)
         let row = rows.get(r)
         if (!row) {
@@ -125,11 +175,23 @@ export class Workbook {
         if (v.length > 32767) throw Error("Excel cells are limited to 32,767 characters.")
         const child = (tag: string) => add(cell, tag, {}, cell.namespaceURI, one(cell, "extLst") ?? null)
         if (v.startsWith("=")) {
-          if (calculate(v, () => "", { left: 100000 }, 0, true) !== "ok")
+          try {
+            child("f").textContent = excelFormula(v, (name) => {
+              const resolved = this.resolve(name)
+              if (!this.names.has(resolved.toUpperCase()))
+                throw Error("Choose a worksheet in this workbook.")
+              return resolved
+            })
+          } catch (error) {
             throw Error(
-              "Unsupported formula at " + ref + ". Prefix text with a single quote to keep it literal."
+              "Unsupported formula at " +
+                this.model.sheets[s].name +
+                "!" +
+                ref +
+                ". " +
+                (error as Error).message
             )
-          child("f").textContent = v.slice(1)
+          }
         } else if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(v) && v.replace(/[.-]/g, "").length <= 15) {
           child("v").textContent = v
         } else if (v) {
@@ -141,7 +203,33 @@ export class Workbook {
         height = Math.max(height, r + 1)
         width = Math.max(width, c + 1)
       }
-      one(root, "dimension")?.setAttribute("ref", "A1:" + letter(width - 1) + height)
+      // Recalculate dependent sheets too. A cached <v> matters to readers
+      // which show workbook values without running their own calculation engine.
+      for (const node of all(data, "f")) {
+        const cell = node.parentNode as El
+        const pos = address(attr(cell, "r"))
+        if (!pos || !["normal", "shared"].includes(attr(node, "t", "normal"))) continue
+        const { r, c } = pos
+        const input = (changes.get(key(s, r, c)) as string) ?? this.data[s].get(r)?.[c]
+        if (!input?.startsWith("=")) continue
+        const { value, issue } = calc.result(s, r, c, input)
+        if (issue && !issue.cacheable) continue
+        if (node.textContent?.includes("[1]") && !this.externalCount) {
+          node.textContent = excelFormula("=" + node.textContent, (name) => this.resolve(name))
+        }
+        const type = issue
+          ? "e"
+          : typeof value === "boolean"
+            ? "b"
+            : typeof value === "string"
+              ? "str"
+              : "n"
+        cell.setAttribute("t", type)
+        const stored =
+          one(cell, "v") ?? add(cell, "v", {}, cell.namespaceURI, one(cell, "extLst") ?? null)
+        stored.textContent = typeof value === "boolean" ? (value ? "1" : "0") : safeText(format(value))
+      }
+      if (edits.length) one(root, "dimension")?.setAttribute("ref", "A1:" + letter(width - 1) + height)
       parts[path] = serialize(root)
     })
     if (changes.size) {
