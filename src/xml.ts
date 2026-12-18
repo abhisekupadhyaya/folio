@@ -84,6 +84,16 @@ export function relations(parts: Parts, path: string) {
     }
   return links
 }
+export function relatedPart(parts: Parts, path: string | undefined, kind: string) {
+  if (!path) return
+  const bytes = parts[relPath(path)]
+  if (!bytes) return
+  const relationship = children(xml(bytes), "Relationship").find(
+    (node) => attr(node, "Type").endsWith("/" + kind) && attr(node, "TargetMode") !== "External"
+  )
+  const target = attr(relationship, "Target")
+  if (target) return posix.resolve("/", posix.dirname(path), target).slice(1)
+}
 export function media(
   parts: Parts,
   links: Map<string, string>,

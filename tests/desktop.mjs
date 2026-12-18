@@ -15,6 +15,8 @@ writeFileSync(
   join(root, "profile", "User", "settings.json"),
   JSON.stringify({
     "workbench.startupEditor": "none",
+    "window.dialogStyle": "custom",
+    "files.simpleDialog.enable": true,
     "update.mode": "none",
     "telemetry.telemetryLevel": "off",
     "extensions.autoCheckUpdates": false,
@@ -86,6 +88,48 @@ try {
   assert.deepEqual(failures, [])
   await editor.getByRole("button", { name: "Redo", exact: true }).click()
   await editor.locator('.cell[data-r="1"][data-c="1"]', { hasText: "26" }).waitFor()
+  const reload = editor.getByRole("button", { name: "Reload", exact: true })
+  const second = editor.locator('.cell[data-r="1"][data-c="1"]')
+  writeFileSync(file, "name,units\nPlum,47\n")
+  await reload.click()
+  await second.filter({ hasText: "47" }).waitFor()
+  await second.click()
+  await editor.locator(".inline").fill("59")
+  const copy = join(root, "export.csv")
+  await editor.getByRole("button", { name: "Download", exact: true }).click()
+  await quick.waitFor()
+  await quick.fill(copy)
+  await win.waitForTimeout(450)
+  await win.keyboard.press("Enter")
+  await editor.getByText("Copy downloaded", { exact: true }).waitFor()
+  assert.equal(readFileSync(copy, "utf8"), "name,units\nPlum,59\n")
+  assert.equal(readFileSync(file, "utf8"), "name,units\nPlum,47\n")
+  writeFileSync(file, '"incomplete')
+  await reload.click()
+  await win
+    .getByRole("button", { name: /Discard and Reload/ })
+    .last()
+    .click()
+  await editor.locator(".toast", { hasText: "Unclosed" }).waitFor()
+  assert.equal(await second.textContent(), "59")
+  await win.locator(".tabs-container .tab.active.dirty").first().waitFor()
+  writeFileSync(file, "name,units\nPlum,47\n")
+  await reload.click()
+  await win
+    .getByRole("button", { name: /Cancel/ })
+    .last()
+    .click()
+  await second.filter({ hasText: "59" }).waitFor()
+  await reload.click()
+  await win
+    .getByRole("button", { name: /Discard and Reload/ })
+    .last()
+    .click()
+  await second.filter({ hasText: "47" }).waitFor()
+  await win.locator(".tabs-container .tab.active.dirty").waitFor({ state: "hidden" })
+  await editor.getByRole("button", { name: "Undo", exact: true }).click()
+  await win.waitForTimeout(400)
+  assert.equal(await second.textContent(), "47")
   const exercise = join(root, "data.xlsx")
   const parts = unzipSync(readFileSync("templates/practice.xlsx"))
   const sheet = "xl/worksheets/sheet1.xml"
@@ -108,7 +152,9 @@ try {
   const xml = Buffer.from(unzipSync(readFileSync(exercise))["xl/worksheets/sheet2.xml"]).toString()
   assert.ok(xml.includes("<f>COUNTIF('Studio orders'!$B$2:$B$25,$A5)</f><v>6</v>"))
   assert.deepEqual(failures, [])
-  console.log("VS Code passed CSV editing, undo, redo, XLSX Unicode opening and cross-sheet COUNTIF.")
+  console.log(
+    "VS Code passed CSV editing, undo, redo, reload, download, XLSX Unicode opening and cross-sheet COUNTIF."
+  )
 } catch (error) {
   console.error((await win?.locator("body").innerText())?.slice(0, 600))
   console.error(win?.frames().map((f) => f.url().slice(0, 125)))

@@ -19,7 +19,7 @@ port.on("message", async ({ id, action, args: a }) => {
         result = session.model()
         break
       case "range":
-        result = session.range(a.sheet, a.rows, a.col, a.width)
+        result = session.range(a.sheet, a.rows, a.col, a.width, a.formatted)
         break
       case "view":
         result = session.view(a.sheet, a.col, a.term, a.dir)
@@ -39,6 +39,11 @@ port.on("message", async ({ id, action, args: a }) => {
       }
       case "edit":
         result = session.edit(a.patch)
+        break
+      case "sync":
+        break
+      case "download":
+        session.download(a.dest)
         break
       case "save":
         session.save(a.dest)

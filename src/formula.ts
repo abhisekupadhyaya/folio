@@ -1,7 +1,10 @@
-import { address, letter } from "./model"
+import { address, letter, type CellStyle } from "./model"
 
 export type Datum =
-  string | { raw: string; display: string; note?: string; error?: boolean } | null | undefined
+  | string
+  | { raw: string; display: string; note?: string; error?: boolean; style?: CellStyle }
+  | null
+  | undefined
 export const raw = (v: Datum) => (typeof v === "object" ? v?.raw : v) ?? ""
 export const display = (v: Datum) => (typeof v === "object" ? v?.display : v) ?? ""
 

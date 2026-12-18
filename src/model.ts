@@ -5,7 +5,21 @@ export interface Sheet {
   rows: number
   cols: number
 }
-export type Grid = { kind: "grid"; sheets: Sheet[]; delimiter?: string }
+export type CellStyle = Partial<
+  Record<
+    | "background"
+    | "color"
+    | "fontWeight"
+    | "fontStyle"
+    | "textDecoration"
+    | "borderTop"
+    | "borderBottom"
+    | "borderLeft"
+    | "borderRight",
+    string
+  >
+>
+export type Grid = { kind: "grid"; sheets: Sheet[]; delimiter?: string; workbookStyle?: CellStyle }
 export type Align = "left" | "center" | "right"
 export type Run = {
   text: string
@@ -25,6 +39,16 @@ export type Paragraph = {
   locked?: boolean
 }
 export type Writer = { kind: "write"; paragraphs: Paragraph[]; media: Record<string, string> }
+export type TextSpan = {
+  start: number
+  end: number
+  color: string
+  highlight?: string
+  size: number
+  bold: boolean
+  italic: boolean
+  underline?: boolean
+}
 export type Shape = {
   id: number
   kind: "text" | "rect" | "ellipse" | "image"
@@ -40,8 +64,24 @@ export type Shape = {
   fill: string
   color: string
   image?: string
+  imageCrop?: number[]
+  table?: Shape[]
+  stroke?: { color: string; width: number; dash?: boolean }
+  spans?: TextSpan[]
+  clip?: string
+  rotate?: number
+  anchor?: string
+  inset?: number[]
+  radius?: string
+  locked?: boolean
 }
-export type Slide = { ref: number; background: string; shapes: Shape[] }
+export type Slide = {
+  ref: number
+  background: string
+  shapes: Shape[]
+  decorations?: Shape[]
+  backdrop?: string
+}
 export type Deck = {
   kind: "slides"
   width: number
@@ -62,4 +102,27 @@ export function address(text: string) {
   const m = /^([A-Z]+)([1-9]\d*)$/.exec(text.toUpperCase())
   if (!m) return
   return { r: Number(m[2]) - 1, c: [...m[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 }
+}
+
+// Reassign only the edited stretch of text, keeping other run boundaries intact.
+export function mappedOffset(before: string, after: string) {
+  let start = 0,
+    tail = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  while (
+    tail < before.length - start &&
+    tail < after.length - start &&
+    before.at(-1 - tail) === after.at(-1 - tail)
+  )
+    tail++
+  return (pos: number) =>
+    pos === 0
+      ? 0
+      : pos >= before.length
+        ? after.length
+        : pos <= start
+          ? pos
+          : pos >= before.length - tail
+            ? after.length - (before.length - pos)
+            : after.length - tail
 }

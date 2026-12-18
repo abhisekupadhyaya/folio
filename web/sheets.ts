@@ -32,6 +32,7 @@ const H = 31,
   L = 58,
   W = 128,
   MAX = 12_000_000
+let workbookColors = true
 let lastSheet = 0,
   lastPoint: Point = { r: 0, c: 0 }
 export function sheets(model: Grid) {
@@ -74,6 +75,12 @@ export function sheets(model: Grid) {
   const surface = div("surface"),
     extent = div("extent", surface),
     scroll = div("grid-scroll", extent)
+  function applyFormat(node: HTMLElement, datum: Datum) {
+    if (csv || !workbookColors) return
+    const style = datum && typeof datum === "object" ? datum.style : undefined
+    Object.assign(node.style, model.workbookStyle, style)
+  }
+  scroll.classList.toggle("native-colors", !csv && workbookColors)
   scroll.tabIndex = 0
   scroll.setAttribute("role", "grid")
   stage.append(formula, scroll)
@@ -84,8 +91,8 @@ export function sheets(model: Grid) {
   const actual = (r: number) => order?.[r] ?? r
   const width = (c: number) => widthMap.get(c) ?? W
   const at = ({ r, c }: Point) => contents.get(r)?.[c - baseCol]
-  const range = (rows: number[], col: number, width: number) =>
-    request<Datum[][]>("range", { sheet, rows, col, width })
+  const range = (rows: number[], col: number, width: number, formatted = false) =>
+    request<Datum[][]>("range", { sheet, rows, col, width, formatted })
   const bounds = () => ({
     top: Math.min(anchor.r, cur.r),
     bottom: Math.max(anchor.r, cur.r),
@@ -211,12 +218,13 @@ export function sheets(model: Grid) {
         const datum = at({ r, c }),
           v = display(datum)
         const node = div("cell" + (r === 0 && freeze ? " frozen" : ""))
+        applyFormat(node, datum)
         node.textContent = v
         node.dataset.r = String(r)
         node.dataset.c = String(c)
         node.setAttribute("role", "gridcell")
         if (v && Number.isFinite(+v)) node.classList.add("number")
-        if (v !== raw(datum)) node.classList.add("computed")
+        if (raw(datum).startsWith("=") && v !== raw(datum)) node.classList.add("computed")
         if (v.length > 18) node.title = v.slice(0, 512)
         if (datum && typeof datum === "object") {
           node.title = datum.note ?? datum.raw
@@ -247,7 +255,7 @@ export function sheets(model: Grid) {
       r++
     )
       rows.push(r)
-    const data = await range(rows.map(actual), start, end - start)
+    const data = await range(rows.map(actual), start, end - start, !csv && workbookColors)
     if (id !== requestId || !surface.isConnected) return
     baseCol = start
     contents = new Map(rows.map((r, i) => [r, data[i]]))
@@ -298,6 +306,7 @@ export function sheets(model: Grid) {
     finish()
     const boxPos = position(cur.r, cur.c)
     const field = (editor = el("textarea", "inline"))
+    applyFormat(field, at(cur))
     field.setAttribute("aria-label", "Edit " + cellId.value)
     field.value = seed ?? raw(at(cur))
     const adjust = () => {
@@ -755,7 +764,23 @@ export function sheets(model: Grid) {
       button("FileText", "Open as text", () => command("raw"), "Raw"),
       el("small", "badge", model.delimiter === "\t" ? "TSV" : "CSV")
     )
-  else bar.append(el("small", "badge", "XLSX"))
+  else {
+    const colors = button(
+      "Palette",
+      "Workbook colors",
+      () => {
+        workbookColors = !workbookColors
+        scroll.classList.toggle("native-colors", workbookColors)
+        colors.classList.toggle("active", workbookColors)
+        colors.setAttribute("aria-pressed", String(workbookColors))
+        reload()
+      },
+      "Colors",
+      workbookColors ? "active" : ""
+    )
+    colors.setAttribute("aria-pressed", String(workbookColors))
+    bar.append(colors, el("small", "badge", "XLSX"))
+  }
   function switchSheet(id: number) {
     lastSheet = sheet = id
     info = model.sheets[id]

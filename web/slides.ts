@@ -1,4 +1,4 @@
-import { type Deck, type Shape, type Slide, type Align } from "../src/model"
+import { type Deck, type Shape, type Slide, type Align, mappedOffset } from "../src/model"
 import {
   bar,
   stage,
@@ -86,6 +86,12 @@ export function slides(model: Deck) {
     }
   }
   function add(kind: Shape["kind"], image?: string) {
+    const [r, g, b] = page()
+      .background.match(/#[a-f0-9]{6}/i)?.[0]
+      .slice(1)
+      .match(/../g)
+      ?.map((v) => parseInt(v, 16)) ?? [255, 255, 255]
+    const dark = 0.299 * r + 0.587 * g + 0.114 * b < 135
     const shape: Shape = {
       id: Math.min(-1, ...page().shapes.map((s) => s.id - 1)),
       kind,
@@ -99,7 +105,7 @@ export function slides(model: Deck) {
       italic: false,
       bold: false,
       fill: kind === "text" || image ? "transparent" : "#96dec7",
-      color: page().background.toLowerCase() === "#172037" ? "#ffffff" : "#172037",
+      color: kind === "text" && dark ? "#ffffff" : "#172037",
       image,
     }
     selected = shape
@@ -163,7 +169,7 @@ export function slides(model: Deck) {
     return wrapper
   }
   function tint(label: string, value: string, apply: (value: string) => void) {
-    const c = input(label, value === "transparent" ? "#ffffff" : value, "color")
+    const c = input(label, value.match(/#[a-f0-9]{6}/i)?.[0] ?? "#ffffff", "color")
     c.onchange = () => {
       apply(c.value)
       commit("Change color")
@@ -176,13 +182,21 @@ export function slides(model: Deck) {
     inspector.replaceChildren(el("small", "eyebrow", obj ? "Object" : "Slide " + (current + 1)))
     if (!obj) {
       inspector.append(
-        tint("Background", page().background, (v) => (page().background = v)),
+        tint("Background", page().background, (v) => {
+          page().background = v
+          delete page().backdrop
+        }),
         el("p", "", "Select text to edit it. Drag the grip above a selection to move it.")
       )
       return
     }
     const change = (attrs: Partial<Shape>) => {
       Object.assign(obj, attrs)
+      for (const span of obj.spans ?? []) {
+        if (attrs.size !== undefined) span.size = attrs.size
+        if (attrs.italic !== undefined) span.italic = attrs.italic
+        if (attrs.bold !== undefined) span.bold = attrs.bold
+      }
       commit("Format object")
       draw()
     }
@@ -214,10 +228,19 @@ export function slides(model: Deck) {
               )
             )
           ),
-          tint("Text", obj.color, (v) => (obj.color = v))
+          tint("Text", obj.color, (v) => {
+            obj.color = v
+            for (const span of obj.spans ?? []) span.color = v
+          })
         )
       }
-      inspector.append(tint("Fill", obj.fill, (v) => (obj.fill = v)))
+      inspector.append(
+        tint("Fill", obj.fill, (v) => {
+          obj.fill = v
+          delete obj.image
+          delete obj.imageCrop
+        })
+      )
       if (obj.fill !== "transparent")
         inspector.append(button(null, "Clear fill", () => change({ fill: "transparent" }), "Clear fill"))
     }
@@ -278,26 +301,84 @@ export function slides(model: Deck) {
       { once: true, signal: lifetime() }
     )
   }
+  function textColor(node: HTMLElement, value: string) {
+    if (value.includes("gradient(")) {
+      node.style.backgroundImage = value
+      node.style.backgroundClip = "text"
+      node.style.color = "transparent"
+      node.style.caretColor = value.match(/#[a-f0-9]{6}/i)?.[0] ?? "auto"
+    } else node.style.color = value
+  }
   function object(s: Shape, interactive: boolean) {
     const node = div("object " + s.kind)
     geometry(node, s)
     Object.assign(node.style, {
-      backgroundColor: s.fill,
+      transform: s.rotate ? "rotate(" + s.rotate + "deg)" : "",
       color: s.color,
       fontSize: s.size + "px",
       fontWeight: s.bold ? "700" : "400",
       fontStyle: s.italic ? "italic" : "normal",
       textAlign: s.align,
     })
-    const text = div("slide-text", s.text)
-    if (s.kind === "image") {
-      const img = el("img")
-      const src = model.media[s.image ?? ""] ?? s.image
-      if (src?.startsWith("data:image/")) img.src = src
+    const surface = div("shape-surface")
+    surface.style.background = s.fill
+    if (s.clip) surface.style.clipPath = s.clip
+    if (s.radius) surface.style.borderRadius = s.radius
+    if (s.stroke) {
+      const edge = s.stroke.width + "px " + (s.stroke.dash ? "dashed" : "solid") + " " + s.stroke.color
+      if (s.h === 0) surface.style.borderTop = edge
+      else surface.style.border = edge
+    }
+    if (s.image) {
+      const img = el("img"),
+        src = model.media[s.image] ?? s.image
+      if (src.startsWith("data:image/")) img.src = src
+      if (s.imageCrop) {
+        const [left, top, right, bottom] = s.imageCrop
+        const w = 1 - left - right,
+          h = 1 - top - bottom
+        if (w > 0 && h > 0)
+          Object.assign(img.style, {
+            position: "absolute",
+            left: (-left * 100) / w + "%",
+            top: (-top * 100) / h + "%",
+            width: 100 / w + "%",
+            height: 100 / h + "%",
+          })
+      }
       img.alt = "Embedded picture"
-      node.append(img)
-    } else if (s.text || s.kind === "text") node.append(text)
-    if (interactive) {
+      surface.append(img)
+    }
+    node.append(surface)
+    for (const cell of s.table ?? []) node.append(object(cell, false))
+    const text = div("slide-text")
+    if (s.inset) text.style.padding = s.inset.map((n) => n + "px").join(" ")
+    if (s.anchor === "ctr" || s.anchor === "b")
+      text.style.alignContent = s.anchor === "ctr" ? "center" : "end"
+    if (s.spans?.length) {
+      let cursor = 0
+      for (const span of s.spans) {
+        text.append(s.text.slice(cursor, span.start))
+        const run = el("span", "", s.text.slice(span.start, span.end))
+        Object.assign(run.style, {
+          fontSize: span.size + "px",
+          fontWeight: span.bold ? "700" : "400",
+          fontStyle: span.italic ? "italic" : "normal",
+          textDecoration: span.underline ? "underline" : "none",
+          backgroundColor: span.highlight ?? "",
+        })
+        textColor(run, span.color)
+        text.append(run)
+        cursor = span.end
+      }
+      text.append(s.text.slice(cursor))
+    } else {
+      text.textContent = s.text
+      textColor(text, s.color)
+    }
+    if (s.text || s.kind === "text") node.append(text)
+    if (s.locked) node.classList.add("decoration")
+    if (interactive && !s.locked) {
       if (s === selected) node.classList.add("chosen")
       const grip = div("grip", icon("GripHorizontal", 18)),
         handle = div("handle")
@@ -306,26 +387,49 @@ export function slides(model: Deck) {
       handle.onpointerdown = (e) => drag(node, s, e, true)
       node.onpointerdown = (e) => {
         e.stopPropagation()
-        if (e.target === text) choose(node, s)
+        if (text.contains(e.target as Node)) choose(node, s)
         else drag(node, s, e, false)
       }
       text.contentEditable = "plaintext-only"
       text.spellcheck = false
       text.oninput = () => {
-        s.text = text.innerText
+        const updated = text.innerText
+        if (s.spans) {
+          const map = mappedOffset(s.text, updated)
+          for (const span of s.spans) {
+            span.start = map(span.start)
+            span.end = map(span.end)
+          }
+        }
+        s.text = updated
         commit("Edit slide text")
       }
     }
     return node
   }
+  function scene(target: HTMLElement, slide: Slide, interactive: boolean) {
+    target.style.background = slide.background
+    if (slide.backdrop) {
+      const src = model.media[slide.backdrop]
+      if (src?.startsWith("data:image/")) {
+        target.style.backgroundImage = 'url("' + src + '")'
+        target.style.backgroundSize = "100% 100%"
+      }
+    }
+    target.replaceChildren(
+      ...(slide.decorations ?? []).map((s) => object(s, false)),
+      ...slide.shapes.map((s) => object(s, interactive))
+    )
+  }
   function mini(idx: number) {
     const target = thumbs.children[idx] as HTMLElement | undefined
     if (!target) return
-    const frame = div("mini-frame", ...slides[idx].shapes.map((s) => object(s, false)))
+    const frame = div("mini-frame")
+    scene(frame, slides[idx], false)
     Object.assign(frame.style, {
       width: width + "px",
       height: height + "px",
-      background: slides[idx].background,
+
       transform: "scale(" + 112 / width + ")",
     })
     const thumb = div("mini", frame)
@@ -342,9 +446,8 @@ export function slides(model: Deck) {
     percent.textContent = Math.round(scale * 100) + "%"
   }
   function draw() {
-    canvas.replaceChildren(...page().shapes.map((s) => object(s, !presenting)))
+    scene(canvas, page(), !presenting)
     Object.assign(canvas.style, {
-      backgroundColor: page().background,
       width: width + "px",
       height: height + "px",
     })

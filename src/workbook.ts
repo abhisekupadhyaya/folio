@@ -1,4 +1,5 @@
 import { excelFormula, translateFormula } from "./formula"
+import { WorkbookStyles, SheetStyles } from "./cellStyles"
 import { Calculator, format } from "./calculation"
 import { address, key, letter, type Changes, type Grid } from "./model"
 import {
@@ -24,6 +25,7 @@ const text = (el: El) =>
     .join("")
 export class Workbook {
   model: Grid = { kind: "grid", sheets: [] }
+  readonly styles: SheetStyles[] = []
   private paths: string[] = []
   private data: Map<number, string[]>[] = []
   private externalCount = 0
@@ -40,6 +42,8 @@ export class Workbook {
     const strings = parts["xl/sharedStrings.xml"]
       ? all(xml(parts["xl/sharedStrings.xml"]), "si").map(text)
       : []
+    const visuals = new WorkbookStyles(parts)
+    this.model.workbookStyle = { background: "#FFFFFF", color: "#000000", ...visuals.formats[0] }
     let budget = 0
     for (const sheet of children(one(root, "sheets"), "sheet")) {
       const path = links.get(relId(sheet))
@@ -49,6 +53,8 @@ export class Workbook {
         throw Error("Workbook XML exceeds 24 MiB. Export large sheets as CSV for streaming.")
       const doc = xml(parts[path])
       if (one(doc, "sheetProtection")) throw Error("This sheet is protected.")
+      const styles = new SheetStyles(visuals, doc)
+      this.styles.push(styles)
       const rows = new Map<number, string[]>()
       const s = this.paths.length
       this.names.set(attr(sheet, "name").toUpperCase(), s)
@@ -60,9 +66,11 @@ export class Workbook {
         const r = Number(attr(row, "r")) - 1,
           values: string[] = []
         if (!Number.isInteger(r) || r < 0 || r >= 1048576) throw Error("Invalid worksheet row.")
+        styles.row(r, row)
         for (const cell of children(row, "c")) {
           const ref = address(attr(cell, "r"))
           if (!ref || ref.c >= 16384) throw Error("Invalid worksheet cell.")
+          styles.cell(r, ref.c, cell)
           const v = one(cell, "v")?.textContent ?? "",
             t = attr(cell, "t"),
             node = one(cell, "f"),

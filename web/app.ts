@@ -11,6 +11,8 @@ import {
   el,
   icon,
   command,
+  request,
+  toast,
   send,
   divider,
   panel,
@@ -136,6 +138,21 @@ function learn() {
     )
   panel("Learn", body)
 }
+async function fileAction(action: "reload" | "download") {
+  const root = document.getElementById("app")!
+  root.inert = true
+  root.setAttribute("aria-busy", "true")
+  const before = status.textContent
+  status.textContent = action === "reload" ? "Reloading…" : "Downloading…"
+  try {
+    const done = await request<boolean>(action, {})
+    if (done) toast(action === "reload" ? "Reloaded from disk" : "Copy downloaded")
+  } finally {
+    if (status.textContent?.endsWith("…")) status.textContent = before
+    root.inert = false
+    root.removeAttribute("aria-busy")
+  }
+}
 const header = div(
   "header",
   brand,
@@ -146,6 +163,9 @@ const header = div(
   status,
   button("Undo2", "Undo", () => command("undo")),
   button("Redo2", "Redo", () => command("redo")),
+  divider(),
+  button("RotateCw", "Reload", () => fileAction("reload"), "Reload", "file-action"),
+  button("Download", "Download", () => fileAction("download"), "Download", "file-action"),
   divider(),
   themeButton,
   button("GraduationCap", "Learn", learn, "Learn", "compact"),

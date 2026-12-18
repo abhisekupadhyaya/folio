@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import assert from "node:assert/strict"
+import colors from "./colors.cjs"
 import { Session } from "../dist/test/engine.cjs"
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
@@ -16,6 +17,7 @@ const screen = async (page, id) => {
 async function run(name, filename, theme, exercise) {
   const file = path.join(folder, filename)
   if (name === "csv") fs.writeFileSync(file, "total,note\n" + "2,pear\n".repeat(7999998) + "3,end\n")
+  else if (name.startsWith("colors.")) fs.writeFileSync(file, colors(name.split(".")[1]))
   else fs.copyFileSync("templates/" + name, file)
   const page = await browser.newPage({ viewport: { width: 1200, height: 756 } })
   page.setDefaultTimeout(8500)
@@ -113,6 +115,57 @@ async function run(name, filename, theme, exercise) {
   }
 }
 try {
+  const css = (locator, key) => locator.evaluate((node, key) => getComputedStyle(node)[key], key)
+  await run("colors.xlsx", "Palette.xlsx", "light", async ({ page, cell, button }) => {
+    for (const theme of ["light", "dark", "oled"]) {
+      await button("Color theme").click()
+      await button(theme).click()
+      assert.equal(await css(cell(0, 0), "color"), "rgb(250, 251, 252)")
+      assert.equal(await css(cell(0, 0), "backgroundColor"), "rgb(128, 0, 0)")
+      assert.equal(await css(cell(0, 1), "backgroundColor"), "rgb(52, 86, 120)")
+      assert.equal(await css(cell(0, 0), "borderBottomColor"), "rgb(17, 34, 51)")
+      assert.equal(await css(cell(1, 1), "backgroundColor"), "rgb(64, 255, 64)")
+    }
+    await cell(0, 0).click()
+    assert.equal(await css(page.locator(".inline"), "backgroundColor"), "rgb(128, 0, 0)")
+    await button("Workbook colors").click()
+    await page.waitForFunction(() => !document.querySelector(".cell")?.style.background)
+    await button("Workbook colors").click()
+    await page.waitForFunction(() => document.querySelector(".cell")?.style.background)
+    assert.equal(await css(cell(0, 0), "color"), "rgb(250, 251, 252)")
+  })
+  await run("colors.pptx", "Palette.pptx", "dark", async ({ page, button, save }) => {
+    const verify = async () => {
+      for (const root of [page.locator(".canvas"), page.locator(".mini-frame").first()]) {
+        assert.equal(await css(root, "backgroundColor"), "rgb(250, 251, 252)")
+        const label = root.locator(".object.text")
+        assert.equal(await css(label.locator(".shape-surface"), "backgroundColor"), "rgb(0, 128, 0)")
+        assert.equal(await css(label.locator(".shape-surface"), "borderTopColor"), "rgb(17, 34, 51)")
+        assert.equal(await css(label.locator(".slide-text span").first(), "color"), "rgb(250, 251, 252)")
+        assert.equal(await css(label.locator(".slide-text span").last(), "color"), "rgb(128, 128, 128)")
+        assert.equal(
+          await css(label.locator(".slide-text span").last(), "backgroundColor"),
+          "rgb(255, 255, 0)"
+        )
+        assert.equal(await root.locator(".decoration").count(), 2)
+      }
+    }
+    await verify()
+    await button("Color theme").click()
+    await button("oled").click()
+    await button("Present").click()
+    await verify()
+    await page.keyboard.press("Escape")
+    await page.locator(".canvas .slide-text").click()
+    await page.keyboard.press("End")
+    await page.keyboard.insertText("!")
+    const saved = (await save()).model.slides[0].shapes[0]
+    assert.equal(saved.text, "One Two!")
+    assert.deepEqual(
+      saved.spans.map((s) => s.color),
+      ["#FAFBFC", "#808080"]
+    )
+  })
   await run("practice.xlsx", "Studio orders.xlsx", "dark", async ({ page, button, cell, save }) => {
     await cell(1, 3).click()
     await page.locator(".inline").fill("12")

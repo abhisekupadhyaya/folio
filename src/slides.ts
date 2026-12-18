@@ -1,4 +1,4 @@
-import { type Changes, type Deck, type Shape, type Slide, type Align } from "./model"
+import { type Changes, type Deck, type Shape, type Slide, mappedOffset } from "./model"
 import {
   A,
   P,
@@ -8,7 +8,6 @@ import {
   attr,
   children,
   one,
-  media,
   relations,
   relId,
   relPath,
@@ -20,105 +19,135 @@ import {
   type El,
 } from "./xml"
 
-const path = "ppt/presentation.xml",
-  unit = 12700
+import { drawings, normal, SlideReader, unit } from "./slideStyles"
+const path = "ppt/presentation.xml"
 const coord = (el: El | undefined, name: string, fallback: number) =>
   Number(attr(el, name)) / unit || (el ? 0 : fallback)
-const rgb = (el?: El, defaultColor = "transparent") => {
-  const color = attr(one(one(el, "solidFill"), "srgbClr"), "val")
-  return /^[a-f\d]{6}$/i.test(color) ? "#" + color : defaultColor
-}
 function fill(el: El, color: string) {
-  for (const tag of ["solidFill", "gradFill", "noFill", "pattFill", "blipFill"]) remove(one(el, tag))
+  for (const tag of ["solidFill", "gradFill", "noFill", "pattFill", "blipFill", "grpFill"])
+    remove(one(el, tag))
   const before =
     children(el).find((c) =>
-      ["ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"].includes(c.localName!)
+      [
+        "ln",
+        "effectLst",
+        "effectDag",
+        "scene3d",
+        "sp3d",
+        "extLst",
+        "latin",
+        "ea",
+        "cs",
+        "sym",
+        "hlinkClick",
+        "highlight",
+        "uLn",
+        "uFill",
+      ].includes(c.localName!)
     ) ?? null
   if (!color || color === "transparent") add(el, "a:noFill", {}, A, before)
-  else add(add(el, "a:solidFill", {}, A, before), "a:srgbClr", { val: color.slice(1) }, A)
-}
-function setBody(el: El, shape: Shape) {
-  const body = one(el, "txBody") ?? add(el, "p:txBody", {}, P)
-  children(body).forEach(remove)
-  add(body, "a:bodyPr", { lIns: 0, rIns: 0, bIns: 0, tIns: 0, wrap: "square" }, A)
-  add(body, "a:lstStyle", {}, A)
-  for (const line of safeText(shape.text).split("\n")) {
-    const p = add(body, "a:p", {}, A)
-    add(p, "a:pPr", { algn: { left: "l", right: "r", center: "ctr" }[shape.align] }, A)
-    const r = add(p, "a:r", {}, A)
-    const pr = add(r, "a:rPr", { sz: Math.round(shape.size * 100), b: +shape.bold, i: +shape.italic }, A)
-    fill(pr, shape.color)
-    add(pr, "a:latin", { typeface: "Arial" }, A)
-    add(r, "a:t", {}, A).textContent = line
+  else {
+    if (!/^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(color)) throw Error("Choose a solid Office color.")
+    const value = add(add(el, "a:solidFill", {}, A, before), "a:srgbClr", { val: color.slice(1, 7) }, A)
+    if (color.length === 9)
+      add(value, "a:alpha", { val: Math.round((parseInt(color.slice(7), 16) * 100000) / 255) }, A)
   }
 }
-const elements = (tree: El) => children(tree).filter((x) => ["sp", "pic"].includes(x.localName!))
+function setBody(el: El, shape: Shape, prior?: Shape) {
+  const body = one(el, "txBody") ?? add(el, "p:txBody", {}, P)
+  if (!one(body, "bodyPr"))
+    add(body, "a:bodyPr", { lIns: 0, rIns: 0, bIns: 0, tIns: 0, wrap: "square" }, A)
+  if (!one(body, "lstStyle") && !one(body, "p")) add(body, "a:lstStyle", {}, A)
+  const lines = safeText(shape.text).split("\n")
+  const paragraphs = children(body, "p")
+  // Preserve soft breaks and their run properties when the line count is unchanged.
+  const keepBreaks = paragraphs.reduce((n, p) => n + 1 + children(p, "br").length, 0) === lines.length
+  if (!keepBreaks) for (const old of paragraphs.slice(lines.length)) remove(old)
+  let index = 0,
+    spanIndex = 0,
+    lineStart = 0
+  const editedSpans =
+    shape.spans &&
+    shape.spans.at(-1)?.end === shape.text.length &&
+    shape.spans.length === prior?.spans?.length
+      ? shape.spans
+      : undefined
+  for (let pi = 0; index < lines.length; pi++) {
+    const p = paragraphs[pi] ?? add(body, "a:p", {}, A)
+    const fresh = !prior || !paragraphs[pi]
+    if (fresh || shape.align !== prior.align) {
+      const pp = one(p, "pPr") ?? add(p, "a:pPr", {}, A, children(p)[0] ?? null)
+      pp.setAttribute("algn", { left: "l", right: "r", center: "ctr" }[shape.align])
+    }
+    const groups: { runs: El[]; before?: El }[] = [{ runs: [] }]
+    for (const child of children(p)) {
+      if (child.localName === "br") {
+        if (keepBreaks) {
+          groups.at(-1)!.before = child
+          groups.push({ runs: [] })
+        } else remove(child)
+      } else if (child.localName === "r" || child.localName === "fld") {
+        groups.at(-1)!.runs.push(child)
+      }
+    }
+    for (const { runs, before: boundary } of groups) {
+      const line = lines[index++]
+      if (!runs.length && line) runs.push(add(p, "a:r", {}, A, boundary ?? one(p, "endParaRPr") ?? null))
+      const before = runs.map((r) => one(r, "t")?.textContent ?? "").join("")
+      const map = mappedOffset(before, line)
+      let offset = 0,
+        from = 0
+      for (const [i, run] of runs.entries()) {
+        const t = one(run, "t") ?? add(run, "a:t", {}, A)
+        const length = t.textContent?.length ?? 0
+        offset += length
+        const span = length ? editedSpans?.[spanIndex++] : undefined
+        const end =
+          span && span.end >= lineStart + from && span.end <= lineStart + line.length
+            ? span.end - lineStart
+            : map(offset)
+        const to = i === runs.length - 1 ? line.length : Math.max(from, end)
+        t.textContent = line.slice(from, to)
+        from = to
+        if (
+          !fresh &&
+          prior &&
+          shape.color === prior.color &&
+          shape.size === prior.size &&
+          shape.bold === prior.bold &&
+          shape.italic === prior.italic
+        )
+          continue
+        const pr = one(run, "rPr") ?? add(run, "a:rPr", {}, A, t)
+        if (fresh || shape.size !== prior?.size)
+          pr.setAttribute("sz", String(Math.round(shape.size * 100)))
+        if (fresh || shape.bold !== prior?.bold) pr.setAttribute("b", shape.bold ? "1" : "0")
+        if (fresh || shape.italic !== prior?.italic) pr.setAttribute("i", shape.italic ? "1" : "0")
+        if (fresh || shape.color !== prior?.color) fill(pr, shape.color)
+        if (!prior) add(pr, "a:latin", { typeface: "Arial" }, A)
+      }
+      lineStart += line.length + 1
+    }
+  }
+}
 export class Slides {
   model: Deck
   private paths: string[] = []
   constructor(private parts: Parts) {
     const doc = xml(parts[path]),
       size = one(doc, "sldSz")
-    const { width, height } = (this.model = {
+    this.model = {
       kind: "slides",
       width: coord(size, "cx", 960),
       height: coord(size, "cy", 540),
       media: {},
       slides: [],
-    } as Deck)
+    }
+    const reader = new SlideReader(parts, doc, this.model)
     const links = relations(parts, path)
     for (const id of children(one(doc, "sldIdLst"), "sldId")) {
       const file = links.get(relId(id))!
-      const slide = one(xml(parts[file]), "cSld")!,
-        tree = one(slide, "spTree")!,
-        rels = relations(parts, file)
-      const shapes: Shape[] = elements(tree).map((el, id) => {
-        const pr = one(el, "spPr"),
-          trans = one(pr, "xfrm"),
-          off = one(trans, "off"),
-          ext = one(trans, "ext")
-        const body = one(el, "txBody"),
-          run = all(body, "rPr")[0],
-          title = attr(all(el, "ph")[0], "type").toLowerCase().includes("title")
-        const preset = attr(one(pr, "prstGeom"), "prst"),
-          image = media(parts, rels, this.model.media, all(el, "blip")[0])
-        const align = attr(all(body, "pPr")[0], "algn")
-        const text = children(body, "p")
-          .map((p) =>
-            all(p, "t")
-              .map((t) => t.textContent)
-              .join("")
-          )
-          .join("\n")
-        return {
-          id,
-          kind:
-            el.localName === "pic"
-              ? "image"
-              : preset === "ellipse"
-                ? "ellipse"
-                : text || !preset
-                  ? "text"
-                  : "rect",
-          image,
-          x: coord(off, "x", width * 0.08),
-          y: coord(off, "y", height * (title ? 0.12 : 0.42)),
-          w: coord(ext, "cx", width * 0.84),
-          h: coord(ext, "cy", height * 0.28),
-          text,
-          size: Number(attr(run, "sz")) / 100 || (title ? 36 : 20),
-          bold: attr(run, "b") === "1",
-          italic: attr(run, "i") === "1",
-          align: (align === "ctr" ? "center" : align === "r" ? "right" : "left") as Align,
-          fill: rgb(pr),
-          color: rgb(run, "#172037"),
-        }
-      })
-      this.model.slides.push({
-        ref: this.paths.length,
-        background: rgb(one(one(slide, "bg"), "bgPr"), "#ffffff"),
-        shapes,
-      })
+      this.model.slides.push(reader.read(file, this.paths.length))
       this.paths.push(file)
     }
     if (!this.paths.length) throw Error("The presentation has no slides.")
@@ -179,7 +208,8 @@ export class Slides {
         const bg = add(content, "p:bg", {}, P, tree)
         fill(add(bg, "p:bgPr", {}, P), slide.background)
       }
-      const nodes = elements(tree)
+      const source = drawings(tree),
+        nodes = source.map((item) => item.node)
       const keep = new Set(slide.shapes.map((shape) => shape.id))
       nodes.forEach((el, id) => {
         if (!keep.has(id)) remove(el)
@@ -229,14 +259,15 @@ export class Slides {
           const xfrm = one(pr, "xfrm") ?? add(pr, "a:xfrm", {}, A, children(pr)[0] ?? null)
           const off = one(xfrm, "off") ?? add(xfrm, "a:off", {}, A),
             ext = one(xfrm, "ext") ?? add(xfrm, "a:ext", {}, A)
+          const space = source[shape.id]?.space ?? normal
           for (const [name, v] of [
-            ["x", shape.x],
-            ["y", shape.y],
+            ["x", (shape.x - space.x) / space.sx],
+            ["y", (shape.y - space.y) / space.sy],
           ] as const)
             off.setAttribute(name, String(Math.round(v * unit)))
           for (const [name, v] of [
-            ["cx", shape.w],
-            ["cy", shape.h],
+            ["cx", shape.w / space.sx],
+            ["cy", shape.h / space.sy],
           ] as const)
             ext.setAttribute(name, String(Math.round(v * unit)))
         }
@@ -248,7 +279,7 @@ export class Slides {
               (k) => prior[k] !== shape[k]
             )
           )
-            setBody(el, shape)
+            setBody(el, shape, prior)
         }
       }
       parts[file] = serialize(root)

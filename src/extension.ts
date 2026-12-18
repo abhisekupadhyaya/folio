@@ -1,7 +1,9 @@
 import * as vscode from "vscode"
 import { Worker } from "node:worker_threads"
 import { randomBytes } from "node:crypto"
-import { basename, extname } from "node:path"
+import { basename, extname, join } from "node:path"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 
 import type { Patch, Theme } from "./model"
 
@@ -24,6 +26,25 @@ class FileDocument implements vscode.CustomDocument {
   panel?: vscode.WebviewPanel
   progress?: vscode.Progress<{ message: string }>
   private stopped = false
+  generation = 0
+  reloading = false
+  private editId = 0
+  revision = 0
+  saved = 0
+  nextRevision() {
+    return ++this.editId
+  }
+  get dirty() {
+    return this.revision !== this.saved
+  }
+  async reload() {
+    // The worker swaps sessions only after the replacement parses successfully.
+    await this.request("load", { path: local(this.uri) })
+    this.generation++
+    this.saved = this.revision = 0
+    await this.refresh()
+    this.send({ event: "saved" })
+  }
   constructor(
     readonly uri: vscode.Uri,
     context: vscode.ExtensionContext
@@ -98,6 +119,7 @@ class Provider implements vscode.CustomEditorProvider<FileDocument> {
           })
         }
       )
+      if (ctx.backupId) file.revision = file.nextRevision()
       return file
     } catch (e) {
       file.dispose()
@@ -105,6 +127,78 @@ class Provider implements vscode.CustomEditorProvider<FileDocument> {
     } finally {
       file.progress = undefined
       cancel.dispose()
+    }
+  }
+  private async download(file: FileDocument) {
+    const ext = extname(file.uri.path)
+    const name = basename(file.uri.path, ext) + " copy" + ext
+    const remote =
+      vscode.env.remoteName && this.context.extension.extensionKind === vscode.ExtensionKind.Workspace
+    // In a remote workspace the desktop's file scheme is exposed as vscode-local.
+    const dest = await vscode.window.showSaveDialog({
+      defaultUri: remote
+        ? vscode.Uri.from({ scheme: "vscode-local", path: "/" + name })
+        : vscode.Uri.joinPath(file.uri, "..", name),
+      filters: { Folio: [ext.slice(1)] },
+      saveLabel: "Download",
+      title: "Download a copy",
+    })
+    if (!dest) return false
+    if (extname(dest.path).toLowerCase() !== ext.toLowerCase())
+      throw Error("Use a " + ext + " filename.")
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: "Downloading " + basename(dest.path) },
+      async () => {
+        if (dest.scheme !== "vscode-local") {
+          await file.request("download", { dest: local(dest) })
+          return
+        }
+        // Let VS Code transfer the copy between hosts without buffering it in the webview.
+        const folder = await mkdtemp(join(tmpdir(), "folio-"))
+        try {
+          const snapshot = join(folder, "copy" + ext)
+          await file.request("download", { dest: snapshot })
+          await vscode.workspace.fs.copy(vscode.Uri.file(snapshot), dest, { overwrite: true })
+        } finally {
+          await rm(folder, { force: true, recursive: true })
+        }
+      }
+    )
+    return true
+  }
+  private async reload(file: FileDocument, panel: vscode.WebviewPanel) {
+    if (file.reloading) return false
+    file.reloading = true
+    try {
+      // Wait for a pending edit to reach the worker before checking the save point.
+      await file.request("sync")
+      const dirty = file.dirty || vscode.window.tabGroups.activeTabGroup.activeTab?.isDirty
+      if (dirty) {
+        const choice = await vscode.window.showWarningMessage(
+          "Reload " + basename(file.uri.path) + " from disk?",
+          {
+            modal: true,
+            detail:
+              "Unsaved edits in Folio will be discarded. Cancel and use Download to keep a copy first.",
+          },
+          "Discard and Reload"
+        )
+        if (!choice) return false
+      }
+      if (!panel.active) return false
+      await vscode.window.withProgress(
+        { title: "Reloading " + basename(file.uri.path), location: vscode.ProgressLocation.Window },
+        async (progress) => {
+          file.progress = progress
+          await file.reload()
+        }
+      )
+      // Reset VS Code's dirty state only after the disk version is available.
+      if (dirty && panel.active) await vscode.commands.executeCommand("workbench.action.files.revert")
+      return true
+    } finally {
+      file.progress = undefined
+      file.reloading = false
     }
   }
   async resolveCustomEditor(file: FileDocument, panel: vscode.WebviewPanel) {
@@ -121,18 +215,33 @@ class Provider implements vscode.CustomEditorProvider<FileDocument> {
           case "ready":
             await file.refresh()
             return
+          case "reload":
+          case "download": {
+            const result =
+              panel.active &&
+              (msg.action === "reload" ? await this.reload(file, panel) : await this.download(file))
+            file.send({ reply: msg.id, result })
+            return
+          }
           case "edit": {
             const patch: Patch = msg.patch
             const undo = await file.request<Patch>("edit", { patch })
-            const apply = async (patch: Patch) => {
+            const generation = file.generation,
+              previous = file.revision,
+              next = file.nextRevision()
+            file.revision = next
+            const apply = async (patch: Patch, revision: number) => {
+              if (generation !== file.generation) return
               await file.request("edit", { patch })
+              file.revision = revision
               await file.refresh()
+              file.send({ event: file.dirty ? "dirty" : "saved" })
             }
             this.events.fire({
               document: file,
               label: msg.label || "Edit",
-              undo: () => apply(undo),
-              redo: () => apply(patch),
+              undo: () => apply(undo, previous),
+              redo: () => apply(patch, next),
             })
             file.send({ event: "dirty" })
             return
@@ -151,6 +260,7 @@ class Provider implements vscode.CustomEditorProvider<FileDocument> {
             return
           case "command": {
             if (!panel.active) return
+            if (msg.command === "undo" && file.revision === 0) return
             const allowed: Record<string, string> = {
               save: "workbench.action.files.save",
               undo: "undo",
@@ -205,15 +315,14 @@ class Provider implements vscode.CustomEditorProvider<FileDocument> {
   }
   async saveCustomDocument(file: FileDocument) {
     await file.request("save")
+    file.saved = file.revision
     file.send({ event: "saved" })
   }
   async saveCustomDocumentAs(file: FileDocument, dest: vscode.Uri) {
     await file.request("save", { dest: local(dest) })
   }
   async revertCustomDocument(file: FileDocument) {
-    await file.request("load", { path: local(file.uri) })
-    await file.refresh()
-    file.send({ event: "saved" })
+    if (!file.reloading) await file.reload()
   }
   async backupCustomDocument(file: FileDocument, ctx: vscode.CustomDocumentBackupContext) {
     const dest = ctx.destination

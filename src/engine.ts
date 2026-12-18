@@ -51,6 +51,10 @@ export class Session {
             ? new Slides(parts)
             : new Workbook(parts)
     }
+    if (stamp(path) !== this.revision) {
+      this.close()
+      throw Error("The file changed while opening. Try again after the other editor finishes writing.")
+    }
   }
   close() {
     if (this.source instanceof Csv) this.source.close()
@@ -115,7 +119,7 @@ export class Session {
     for (const [c, text] of edits) row[c] = text
     return row
   }
-  range(s: number, rows: number[], c: number, w: number) {
+  range(s: number, rows: number[], c: number, w: number, formatted = false) {
     if (
       !Number.isInteger(c) ||
       c < 0 ||
@@ -128,13 +132,18 @@ export class Session {
       throw Error("Select up to 100,000 cells in 5,000 rows.")
     let length = 0
     const calc = this.source instanceof Workbook ? this.source.calculator(this.delta) : undefined
+    const styles = formatted && this.source instanceof Workbook ? this.source.styles[s] : undefined
     return rows.map((r) => {
       if (!Number.isSafeInteger(r) || r < 0) throw Error("Invalid row.")
       const row = this.row(s, r).slice(c, c + w)
       for (const cell of row) length += cell?.length ?? 0
       if (length > 10_000_000) throw Error("Selection contains too much text. Choose a smaller range.")
       if (!calc) return row
-      return row.map((v, j): Datum => (v ? calc.datum(s, r, c + j, v) : v))
+      const evaluate = (v: string | undefined, j: number): Datum => (v ? calc.datum(s, r, c + j, v) : v)
+      // A blank cell may have a fill even when the row has no values.
+      if (styles)
+        return Array.from({ length: w }, (_, j) => styles.decorate(r, c + j, evaluate(row[j], j)))
+      return row.map(evaluate)
     })
   }
   view(s: number, col: number, term: string, dir: number) {
@@ -240,6 +249,16 @@ export class Session {
         patch.push([id, this.source.row(r)[c] ?? ""])
       }
     return Buffer.from(JSON.stringify({ revision: this.revision, patch }))
+  }
+  download(dest: string) {
+    const source = fs.statSync(this.path, { bigint: true, throwIfNoEntry: false })
+    const target = fs.statSync(dest, { bigint: true, throwIfNoEntry: false })
+    if (
+      dest === this.path ||
+      (source && target && source.dev === target.dev && source.ino === target.ino)
+    )
+      throw Error("Choose a different filename for the download.")
+    this.save(dest)
   }
   save(dest = this.path) {
     const original = dest === this.path

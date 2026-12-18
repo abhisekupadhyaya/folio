@@ -3,7 +3,7 @@
   "displayName": "Folio — Sheets, Write & Slides",
   "description": "Edit local CSV, Excel, Word and PowerPoint files with a virtual grid, document editor and slide canvas.",
   "publisher": "folio-community",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "engines": {
     "vscode": "^1.96.0"

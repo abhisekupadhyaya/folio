@@ -321,3 +321,150 @@ test("external links keep their cached result and do not silently bind to a same
   s.save()
   assert.equal(open(t, file).row(0, 1)[5], "=COUNTIF('[1]Team skills'!E2:E7,A5)")
 })
+
+const colors = require("./colors.cjs")
+test("workbook colors follow the theme, indexed palette, styles and calculated values", (t) => {
+  const file = fixture(t, "xlsx", colors("xlsx")),
+    s = open(t, file)
+  const [head, row, blank] = s.range(0, [0, 1, 2], 0, 4, true)
+  assert.deepEqual(head[0].style, {
+    color: "#FAFBFC",
+    fontWeight: "700",
+    background: "#800000",
+    borderBottom: "2px solid #112233",
+  })
+  assert.equal(head[1].style.background, "#345678")
+  assert.equal(head[3].style.background, "#345678")
+  assert.equal(blank[3].style.background, "#800000")
+  assert.equal(row[1].display, "6")
+  assert.equal(row[1].raw, "=A2*2")
+  assert.equal(row[1].style.background, "#40FF40")
+  assert.equal(row[1].style.color, "#102030")
+  assert.equal(s.range(0, [0], 0, 1)[0][0], "Count")
+  s.edit([
+    ["0:1:0", "1"],
+    ["0:0:0", "Total"],
+  ])
+  s.save()
+  const reopened = open(t, file).range(0, [0, 1], 0, 2, true)
+  assert.deepEqual(reopened[0][0].style, head[0].style)
+  assert.equal(reopened[1][1].display, "2")
+  assert.equal(reopened[1][1].style.background, "#800000")
+})
+test("slides resolve theme overrides, master art, groups and mixed text styles through an edit", (t) => {
+  const file = fixture(t, "pptx", colors("pptx")),
+    s = open(t, file)
+  const slides = structuredClone(s.model().slides)
+  const { background, decorations, shapes } = slides[0]
+  assert.equal(background, "#FAFBFC")
+  assert.deepEqual(
+    decorations.map((x) => [x.fill, x.locked, x.x]),
+    [
+      ["#00800080", true, 0],
+      ["#00800080", true, 20],
+    ]
+  )
+  const shape = shapes[0]
+  assert.equal(shape.fill, "#008000")
+  assert.deepEqual(shape.stroke, { color: "#112233", width: 2, dash: false })
+  assert.equal(shape.x, 120)
+  assert.equal(shape.w, 400)
+  assert.deepEqual(
+    shape.spans.map((x) => x.color),
+    ["#FAFBFC", "#808080"]
+  )
+  assert.equal(shape.spans[1].highlight, "#FFFF00")
+  shape.text = "One Three"
+  shape.x = 140
+  s.edit([["deck", slides]])
+  s.save()
+  const reopened = open(t, file).model().slides[0].shapes[0]
+  assert.equal(reopened.x, 140)
+  assert.equal(reopened.text, "One Three")
+  assert.equal(reopened.fill, shape.fill)
+  assert.deepEqual(
+    reopened.spans.map((x) => x.color),
+    shape.spans.map((x) => x.color)
+  )
+  const slide = Buffer.from(unzipSync(fs.readFileSync(file))["ppt/slides/slide1.xml"]).toString()
+  assert.match(slide, /<a:schemeClr val="tx1">/)
+  assert.match(slide, /<a:t>Three<\/a:t>/)
+})
+test("downloads include edits while leaving the original, its conflict guard and recovery state intact", (t) => {
+  for (const ext of ["csv", "tsv", "xlsx", "docx", "pptx"]) {
+    const file = ext === "csv" || ext === "tsv" ? fixture(t, ext, "old") : example(t, ext)
+    const s = open(t, file)
+    const before = fs.readFileSync(file),
+      copy = path.join(path.dirname(file), "copy." + ext)
+    const model = structuredClone(s.model())
+    if (ext === "docx") {
+      const p = model.paragraphs[0]
+      p.runs = [{ text: "Changed" }]
+      s.edit([["p:" + p.id, p]])
+    } else if (ext === "pptx") {
+      model.slides[0].shapes[4].text = "Changed"
+      s.edit([["deck", model.slides]])
+    } else s.edit([["0:0:0", "Changed"]])
+    assert.throws(() => s.download(file), /different filename/)
+    assert.throws(() => s.download(copy + ".txt"), /extension/)
+    s.download(copy)
+    assert.deepEqual(fs.readFileSync(file), before)
+    const out = open(t, copy)
+    if (ext === "docx") assert.equal(out.model().paragraphs[0].runs[0].text, "Changed")
+    else if (ext === "pptx") assert.equal(out.model().slides[0].shapes[4].text, "Changed")
+    else assert.equal(out.row(0, 0)[0], "Changed")
+    fs.writeFileSync(file, "external")
+    assert.throws(() => s.save(), /changed on disk/)
+  }
+})
+test("shape font references beat master defaults, table fills render, and soft breaks survive", (t) => {
+  const parts = unzipSync(colors("pptx"))
+  const file = "ppt/slides/slide1.xml"
+  const table = `<p:graphicFrame>
+    <p:nvGraphicFramePr><p:cNvPr id="5" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+    <p:xfrm><a:off x="0" y="3810000"/><a:ext cx="2540000" cy="635000"/></p:xfrm>
+    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>
+      <a:tblPr firstRow="1"><a:tableStyle styleId="test"><a:firstRow>
+        <a:tcTxStyle b="on"><a:schemeClr val="bg1"/></a:tcTxStyle>
+        <a:tcStyle><a:fill><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:fill></a:tcStyle>
+      </a:firstRow></a:tableStyle></a:tblPr>
+      <a:tblGrid><a:gridCol w="1270000"/><a:gridCol w="1270000"/></a:tblGrid>
+      <a:tr h="635000">
+        <a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>Heading</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>
+        <a:tc><a:tcPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></a:tcPr></a:tc>
+      </a:tr>
+    </a:tbl></a:graphicData></a:graphic>
+  </p:graphicFrame>`
+  parts[file] = Buffer.from(
+    Buffer.from(parts[file])
+      .toString()
+      .replace('<a:fontRef idx="minor"/>', '<a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>')
+      .replace(/<a:pPr>.*?<\/a:pPr>/, "")
+      .replace("</a:r><a:r>", "</a:r><a:br/><a:r>")
+      .replace("</p:spTree>", table + "</p:spTree>")
+  )
+  const path = fixture(t, "pptx", zipSync(parts)),
+    s = open(t, path)
+  const slides = structuredClone(s.model().slides)
+  const [shape, frame] = slides[0].shapes
+  assert.equal(shape.color, "#FAFBFC")
+  assert.equal(shape.text, "One \nTwo")
+  assert.equal(frame.locked, true)
+  assert.deepEqual(
+    frame.table.map((c) => c.fill),
+    ["#008000", "#ABCDEF"]
+  )
+  assert.equal(frame.table[0].color, "#FAFBFC")
+  assert.equal(frame.table[0].bold, true)
+  assert.equal(frame.table[1].x, 100)
+  shape.text = "One \nThree"
+  s.edit([["deck", slides]])
+  s.save()
+  assert.match(Buffer.from(unzipSync(fs.readFileSync(path))[file]).toString(), /<a:br\/>/)
+  const output = open(t, path).model().slides[0]
+  assert.deepEqual(output.shapes[1], frame)
+  assert.deepEqual(
+    output.shapes[0].spans.map((s) => s.color),
+    ["#FAFBFC", "#808080"]
+  )
+})
